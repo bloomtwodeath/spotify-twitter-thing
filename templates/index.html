@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>skipper</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Courier New', Courier, monospace;
+      background: #f4f0e8;
+      color: #111;
+      max-width: 520px;
+      margin: 72px auto;
+      padding: 0 28px;
+    }
+    h1 {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      margin-bottom: 4px;
+    }
+    h1 span { color: #c0392b; }
+    .sub { color: #777; font-size: 0.82rem; margin-bottom: 40px; }
+    #activate {
+      background: #111;
+      color: #f4f0e8;
+      border: 2px solid #111;
+      padding: 11px 26px;
+      border-radius: 0;
+      font-family: inherit;
+      font-weight: 700;
+      font-size: 0.88rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: inline-block;
+      margin-bottom: 10px;
+    }
+    #activate:hover { background: #c0392b; border-color: #c0392b; }
+    #activate:disabled { background: #ccc; border-color: #ccc; color: #999; cursor: default; }
+    #hint { color: #999; font-size: 0.78rem; margin-bottom: 40px; }
+    #hint strong { color: #555; }
+    #now-playing {
+      border: 2px solid #111;
+      padding: 18px 20px;
+      margin-bottom: 28px;
+      min-height: 72px;
+      background: #ede9df;
+    }
+    #now-playing .label {
+      font-size: 0.65rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: #999;
+      margin-bottom: 8px;
+    }
+    #track-name { font-weight: 700; font-size: 1.05rem; }
+    #artist-name { color: #666; font-size: 0.82rem; margin-top: 3px; }
+    #log-section h2 {
+      font-size: 0.65rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: #999;
+      margin-bottom: 14px;
+    }
+    .log-item {
+      border-left: 3px solid #c0392b;
+      padding: 10px 14px;
+      margin-bottom: 10px;
+      font-size: 0.8rem;
+      background: #ede9df;
+    }
+    .log-item .tweet-text { color: #111; margin-bottom: 4px; }
+    .log-item .meta { color: #aaa; font-size: 0.7rem; }
+  </style>
+</head>
+<body>
+  <h1>skip<span>.</span></h1>
+  <p class="sub">documenting your opinions whether anyone asked or not.</p>
+
+  <button id="activate">Arm It</button>
+  <p id="hint">makes this tab a spotify device. go to spotify and switch to it.</p>
+
+  <div id="now-playing">
+    <div class="label">on deck</div>
+    <div id="track-name">--</div>
+    <div id="artist-name"></div>
+  </div>
+
+  <div id="log-section">
+    <h2>dispatched</h2>
+    <div id="log-list"><div class="log-item"><div class="tweet-text" style="color:#aaa">nothing yet. go skip something.</div></div></div>
+  </div>
+
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+  <script>
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      const btn = document.getElementById('activate');
+      const hint = document.getElementById('hint');
+
+      async function getToken() {
+        const res = await fetch('/token');
+        if (!res.ok) { window.location = '/login'; return null; }
+        const data = await res.json();
+        return data.token;
+      }
+
+      const player = new Spotify.Player({
+        name: 'skip.',
+        getOAuthToken: async cb => { const t = await getToken(); if (t) cb(t); },
+        volume: 0.8,
+      });
+
+      let currentTrack = null;
+      let lastPosition = 0;
+      let lastStateAt = Date.now();
+      let isPaused = true;
+
+      player.addListener('player_state_changed', state => {
+        if (!state) return;
+        const track = state.track_window.current_track;
+        const now = Date.now();
+
+        if (currentTrack && track.id !== currentTrack.id) {
+          const estimated = isPaused
+            ? lastPosition
+            : lastPosition + (now - lastStateAt);
+
+          if (estimated < 10_000) {
+            notifySkip(currentTrack);
+          }
+        }
+
+        if (!currentTrack || track.id !== currentTrack.id) {
+          currentTrack = track;
+          lastPosition = state.position;
+          lastStateAt = now;
+          isPaused = state.paused;
+          showTrack(track);
+        } else {
+          lastPosition = state.position;
+          lastStateAt = now;
+          isPaused = state.paused;
+        }
+      });
+
+      player.addListener('ready', ({ device_id }) => {
+        hint.innerHTML = 'ready. open spotify and switch to <strong>skip.</strong>';
+      });
+
+      player.addListener('not_ready', () => {
+        hint.textContent = 'went offline.';
+      });
+
+      player.addListener('initialization_error', ({ message }) => console.error(message));
+      player.addListener('authentication_error', ({ message }) => { console.error(message); window.location = '/login'; });
+      player.addListener('account_error', ({ message }) => { hint.textContent = 'premium only, sorry.'; console.error(message); });
+
+      btn.addEventListener('click', async () => {
+        const ok = await player.connect();
+        if (ok) {
+          btn.disabled = true;
+          btn.textContent = 'Armed';
+          hint.textContent = 'connecting...';
+        }
+      });
+
+      async function notifySkip(track) {
+        const artistName = track.artists[0].name;
+        const songName = track.name;
+        try {
+          const res = await fetch('/skip', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ artist_name: artistName, song_name: songName }),
+          });
+          const data = await res.json();
+          addLog(data.tweet, artistName);
+        } catch (e) {
+          addLog(`[error] could not notify for "${esc(songName)}": ${e.message}`, artistName);
+        }
+      }
+
+      function showTrack(track) {
+        document.getElementById('track-name').textContent = track.name;
+        document.getElementById('artist-name').textContent = track.artists.map(a => a.name).join(', ');
+      }
+
+      function addLog(tweet, artist) {
+        const list = document.getElementById('log-list');
+        const placeholder = list.querySelector('[style]');
+        if (placeholder) placeholder.remove();
+        const el = document.createElement('div');
+        el.className = 'log-item';
+        el.innerHTML = `
+          <div class="tweet-text">${esc(tweet)}</div>
+          <div class="meta">${new Date().toLocaleTimeString()}</div>`;
+        list.prepend(el);
+      }
+
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+    };
+  </script>
+</body>
+</html>
